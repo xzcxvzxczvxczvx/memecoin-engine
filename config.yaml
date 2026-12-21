@@ -1,0 +1,102 @@
+# =============================================================
+# trench-bot strategy config  —  ALL tunable knobs live here.
+# Hot-reloaded: edit this file (or POST /config) and the engine
+# picks up changes on the next launch WITHOUT a restart.
+# =============================================================
+
+mode: dry_run            # dry_run | live   <-- flip to live ONLY after tuning
+log_level: INFO
+
+# ---- data sources (keys via env, see .env.example) ----
+pumpportal:
+  ws_url: "wss://pumpportal.fun/api/data"   # new-token + trade stream
+  trade_url: "https://pumpportal.fun/api/trade-local"  # execution (live mode)
+birdeye:
+  base_url: "https://public-api.birdeye.so"
+  chain: "solana"
+
+# ---- HARD FILTERS (binary reject, evaluated before scoring) ----
+filters:
+  require_mint_revoked: true
+  require_freeze_revoked: true
+  reject_honeypot: true          # sim a sell; reject if it fails
+  max_transfer_tax_pct: 5
+  min_liquidity_usd: 3000
+  max_dev_hold_pct: 25           # reject outright above this
+
+# ---- SCORING: MELT 6-feature weighted scorecard ----
+# score = sum(weight_i * sub_score_i), normalized to 0..1.
+# Each sub_score is 1.0 (best) .. 0.0 (worst) via the thresholds below.
+# Higher final score = safer / more tradable. Tune freely.
+scoring:
+  min_score_to_trade: 0.78       # below this -> skip
+
+  # FREE-DATA scorecard: only features observable without paid trade data.
+  # The 3 concentration features (bundle/early/wash) need trade-level data we
+  # don't buy, so they carry NO weight here (omitted = ignored by scorer).
+  # Re-add them with weight once a trade-data source exists.
+  weights:                       # must sum to ~1.0
+    dev_hold_pct:       0.30     # real (dev initialBuy / supply); lower=better
+    window_return:      0.45     # early momentum over the 30s window; the edge
+    migration_velocity: 0.15     # activity (price updates / sec); higher=better
+    trader_num:         0.10     # activity proxy (poll-update count)
+
+  # thresholds: [good, bad]. good<bad -> lower is better; good>bad -> higher is
+  # better. value past 'good' -> 1.0, past 'bad' -> 0.0, linear between.
+  thresholds:
+    dev_hold_pct:       [0.02, 0.20]   # >20% dev supply = rug-y
+    window_return:      [1.30, 0.85]   # up 30% in window=great; down=bad
+    migration_velocity: [0.40, 0.02]   # more updates/sec = more alive
+    trader_num:         [6, 1]         # more poll-updates seen = more activity
+    # --- inactive (need trade data; kept for when we re-enable) ---
+    bundle_hold_pct:    [0.20, 0.45]
+    early_buyer_share:  [0.15, 0.40]
+    wash_trade_ratio:   [0.05, 0.35]
+
+# ---- NARRATIVE signal (strat6) — scored INDEPENDENTLY of the MELT safety score.
+# A candidate must pass hard filters AND clear min_narrative_score to auto-enter
+# (human can veto). Features are free-observable via DexScreener. Same threshold
+# convention as scoring: [good, bad]; good<bad = lower better, good>bad = higher better.
+narrative:
+  min_narrative_score: 0.60      # below this -> not an auto-entry candidate
+
+  # live themes to match token name/desc against. EDIT FREELY (hot-reloaded).
+  watchlist:
+    - ai
+    - agent
+    - cat
+    - dog
+    - trump
+    - election
+    - meme
+
+  weights:                       # should sum to ~1.0
+    boost_total:    0.30         # $ paid to promote = attention money
+    keyword_match:  0.30         # rides a live theme
+    has_x:          0.15         # a narrative needs a mouth (X presence)
+    social_count:   0.10         # coordinated multi-platform push
+    freshness_min:  0.10         # catch it early, not after it ran
+    liquidity_usd:  0.05         # quality nudge / not-a-ghost
+
+  thresholds:
+    boost_total:    [500, 0]     # >=$500 boost = max; 0 = min (higher better)
+    keyword_match:  [1.0, 0.0]   # 2+ watchlist hits = max (higher better)
+    has_x:          [1, 0]       # present = max (higher better)
+    social_count:   [3, 0]       # 3+ platforms = max (higher better)
+    freshness_min:  [0, 60]      # just-seen = max; >60min old = 0 (lower better)
+    liquidity_usd:  [20000, 3000] # >=$20k = max; <=$3k = 0 (higher better)
+
+# ---- EXECUTION / risk (paper account uses ALL of these) ----
+execution:
+  starting_balance_sol: 10.0     # virtual account size
+  position_size_sol: 0.05        # SOL per paper trade
+  priority_fee_sol: 0.0005       # (live mode only)
+  slippage_pct: 15               # (live mode only)
+  take_profit_ladder: [[1.5, 0.3], [2.0, 0.3], [4.0, 0.2], [10.0, 0.2]]  # [mult, sell_frac]
+  stop_loss_pct: 30              # sell all if price falls to -30%
+  time_stop_minutes: 10          # force-exit remainder after N min
+
+# ---- control API ----
+control_api:
+  host: "0.0.0.0"
+  port: 8787
